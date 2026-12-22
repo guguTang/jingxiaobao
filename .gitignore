@@ -1,0 +1,41 @@
+# macOS
+.DS_Store
+
+# Python cache
+__pycache__/
+*.pyc
+/https:/
+
+# Logs
+*.log
+
+# Login profiles, databases and credentials
+auth-profile/profiles/
+auth-profile/results/
+api-console/data/
+api-console/activity-auth.json
+*.db
+*.db-shm
+*.db-wal
+
+# Captured traffic, saved requests and results (may contain tokens / personal data)
+api-console/captures/
+api-console/records/
+api-console/deleted-records/
+api-console/responses/
+api-console/replay-results/
+api-console/param-results/
+api-console/index.json
+api-console/groups.json
+api-console/params.json
+api-console/auto-reserve/
+*.har
+*.chlz
+
+# Build outputs
+api-console/release/
+api-console/backend/bin/
+api-console/frontend/node_modules/
+api-console/frontend/dist/
+api-console/backend/webui/dist/*
+!api-console/backend/webui/dist/.keep

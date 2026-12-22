@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>京小宝接口回放与参数请求</title>
+  <style>
+    :root {
+      --bg: #f4f1ea;
+      --panel: #fffdf8;
+      --ink: #1d1a16;
+      --muted: #6d665c;
+      --line: #e4ddd1;
+      --accent: #0f6b4c;
+      --accent-ink: #fff;
+      --warn: #9a4b12;
+      --bad: #a33b32;
+      --chip: #efe8dc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.5 "PingFang SC", "Hiragino Sans GB", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: flex-end;
+      padding: 22px 24px 12px;
+    }
+    h1 { margin: 0; font-size: 22px; font-weight: 650; }
+    header p { margin: 4px 0 0; color: var(--muted); }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      border: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 7px 12px;
+      cursor: pointer;
+      font: inherit;
+    }
+    button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    button:disabled { opacity: .55; cursor: default; }
+    main {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 16px;
+      padding: 8px 24px 24px;
+      min-height: calc(100vh - 96px);
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .list-head, .detail-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    .list { display: flex; flex-direction: column; }
+    .row {
+      display: grid;
+      grid-template-columns: 22px 1fr;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
+    }
+    .row.active { background: #f3efe6; }
+    .row .meta { color: var(--muted); font-size: 12px; }
+    .url { word-break: break-all; }
+    .tag {
+      display: inline-block;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--chip);
+      margin-right: 6px;
+    }
+    .tag.analytics { color: var(--warn); }
+    .detail { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    input[type="text"], textarea {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #fff;
+      color: var(--ink);
+    }
+    textarea { min-height: 120px; resize: vertical; }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    pre {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: #f7f4ee;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      max-height: 320px;
+      overflow: auto;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    td { border-bottom: 1px solid var(--line); padding: 4px 6px; vertical-align: top; word-break: break-all; }
+    td:first-child { width: 180px; color: var(--muted); }
+    .status { color: var(--muted); }
+    .ok { color: var(--accent); }
+    .fail { color: var(--bad); }
+    .history { padding: 0 14px 14px; }
+    .history button { margin: 8px 8px 0 0; }
+    .empty { padding: 28px 16px; color: var(--muted); }
+    .tag.write { background: #f6ddd6; color: var(--bad); }
+    .tag.new { background: #dcecdf; color: var(--accent); }
+    .params { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .params th { text-align: left; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); padding: 4px 6px; }
+    .params td { width: auto; color: var(--ink); }
+    .params td.small { white-space: nowrap; color: var(--muted); }
+    .params textarea { min-height: 48px; }
+    .params tr.cache td { color: var(--muted); }
+    .warn-box { border: 1px solid #e2b3a8; background: #fbefeb; color: var(--bad); border-radius: 8px; padding: 8px 10px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+    @media (max-width: 900px) {
+      main, .split { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>京小宝接口回放与参数请求</h1>
+      <p id="subtitle">正在读取记录…</p>
+    </div>
+    <div class="toolbar">
+      <button id="selectApi">选中业务接口</button>
+      <button id="replaySelected" class="primary">回放选中</button>
+      <button id="replayCurrent">回放当前</button>
+    </div>
+  </header>
+  <main>
+    <section class="panel">
+      <div class="list-head">
+        <strong>已记录接口</strong>
+        <span class="status" id="count"></span>
+      </div>
+      <div class="list" id="list"></div>
+      <div class="history">
+        <div class="list-head" style="padding-left:0;padding-right:0;border:0">
+          <strong>回放历史</strong>
+        </div>
+        <div id="history"></div>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="detail-head">
+        <strong id="detailTitle">接口详情</strong>
+        <span class="status" id="detailStatus"></span>
+      </div>
+      <div class="detail" id="detail">
+        <div class="empty">从左侧选一条接口。</div>
+      </div>
+    </section>
+  </main>
+  <script>
+    const state = { requests: [], selected: new Set(), current: null, detail: null, edits: {}, paramEdits: {}, invokeResults: {} };
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function pretty(text) {
+      if (!text) return "";
+      try { return JSON.stringify(JSON.parse(text), null, 2); }
+      catch { return text; }
+    }
+
+    async function api(path, options) {
+      const res = await fetch(path, options);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "请求失败");
+      return data;
+    }
+
+    function renderList() {
+      const list = $("list");
+      list.innerHTML = state.requests.map((item) => `
+        <div class="row ${state.current === item.id ? "active" : ""}" data-id="${item.id}">
+          <input type="checkbox" data-check="${item.id}" ${state.selected.has(item.id) ? "checked" : ""}>
+          <div>
+            <div><span class="tag ${item.kind === "analytics" ? "analytics" : ""}">${esc(item.method)}</span>${item.kind === "analytics" ? '<span class="tag analytics">埋点</span>' : ""}#${item.id} ${esc(item.title || "")}${item.id >= 21 ? ' <span class="tag new">新增</span>' : ""}${item.writesData ? ' <span class="tag write">会改数据</span>' : ""}</div>
+            <div class="url">${esc(item.url)}</div>
+            <div class="meta">抓包状态 ${esc(item.originalStatus)} · ${esc(item.capturedAt || "")}</div>
+          </div>
+        </div>
+      `).join("");
+      $("count").textContent = state.requests.length + " 条";
+    }
+
+    function currentEdit() {
+      if (!state.detail) return { url: "", body: "" };
+      return state.edits[state.detail.id] || { url: state.detail.url, body: state.detail.body || "" };
+    }
+
+    function exampleText(p) {
+      if (p.sensitive) return "••••";
+      const v = p.example;
+      if (v === null || v === undefined) return "";
+      if (typeof v === "object") return JSON.stringify(v);
+      return String(v);
+    }
+
+    function paramState(d) {
+      if (!state.paramEdits[d.id]) {
+        const values = {};
+        const omit = {};
+        for (const p of d.params || []) {
+          values[p.key] = p.sensitive ? "••••" : exampleText(p);
+        }
+        state.paramEdits[d.id] = { values, omit };
+      }
+      return state.paramEdits[d.id];
+    }
+
+    function paramActions(d) {
+      return `<div class="actions">
+        <button id="invokeBtn" class="${d.writesData ? "danger" : "primary"}">用这些参数请求</button>
+        <button id="resetParams">恢复抓包参数</button>
+        <span class="status">使用该接口记录的登录请求头，页面不显示登录信息。</span>
+      </div>`;
+    }
+
+    function renderParams(d) {
+      const ps = d.params || [];
+      const st = paramState(d);
+      const warn = d.writesData
+        ? `<div class="warn-box">这个接口会修改真实数据（${esc(d.title)}）。用参数请求或回放都会真的提交到服务器，发送前会再确认一次。</div>`
+        : "";
+      if (!ps.length) {
+        return `<div><label>参数</label><p class="status">这个接口没有业务参数，按登录身份返回数据。</p>${warn}</div>` + paramActions(d);
+      }
+      const locName = { query: "query", body: "body", path: "路径" };
+      const rows = ps.map((p) => {
+        const complex = p.type === "array" || p.type === "object";
+        const val = st.values[p.key] ?? "";
+        const field = complex
+          ? `<textarea data-param="${esc(p.key)}">${esc(val)}</textarea>`
+          : `<input type="text" data-param="${esc(p.key)}" value="${esc(val)}">`;
+        const hint = p.sensitive ? '<div class="meta">敏感信息已隐藏；保持 •••• 就沿用抓包值，输入新值则替换</div>' : "";
+        return `<tr class="${p.cache ? "cache" : ""}">
+          <td><input type="checkbox" data-include="${esc(p.key)}" ${st.omit[p.key] ? "" : "checked"} title="取消勾选则这次请求不带这个参数"></td>
+          <td><strong>${esc(p.name)}</strong><div class="meta">${esc(p.label)}</div></td>
+          <td class="small">${esc(locName[p.location] || p.location)}</td>
+          <td class="small">${esc(p.type)}</td>
+          <td class="small">${esc(exampleText(p))}</td>
+          <td>${esc(p.meaning)}${p.inferred ? ' <span class="tag">推断</span>' : ""}</td>
+          <td style="min-width:180px">${field}${hint}</td>
+        </tr>`;
+      }).join("");
+      return `<div>
+        <label>参数（可以改值，取消勾选表示这次不带这个参数；v 是前端缓存随机数）</label>
+        <table class="params">
+          <thead><tr><th>带上</th><th>参数</th><th>位置</th><th>类型</th><th>抓包样例</th><th>语义</th><th>本次请求的值</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>${warn}` + paramActions(d);
+    }
+
+    function renderInvoke(result) {
+      if (!result) return "";
+      const cmp = result.comparison || {};
+      const diffs = (cmp.diffs || []).join("、") || "无";
+      return `<div>
+          <label>参数请求结果</label>
+          <p class="${!result.error && result.status === 200 ? "ok" : "fail"}">${result.error ? esc(result.error) : ("HTTP " + esc(result.status))} · 与抓包返回${cmp.same ? "一致" : "不同"} · 差异：${esc(diffs)}</p>
+        </div>
+        <div><label>实际发出的地址</label><pre>${esc(result.sentUrl)}</pre></div>
+        ${result.sentBody ? `<div><label>实际发出的请求体</label><pre>${esc(pretty(result.sentBody))}</pre></div>` : ""}
+        <div class="split">
+          <div><label>抓包时的返回</label><pre>${esc(pretty(result.originalResponse))}</pre></div>
+          <div><label>本次返回</label><pre>${esc(pretty(result.response))}</pre></div>
+        </div>`;
+    }
+
+    function renderDetail(result, invokeResult) {
+      const box = $("detail");
+      const d = state.detail;
+      if (!d) {
+        box.innerHTML = '<div class="empty">从左侧选一条接口。</div>';
+        return;
+      }
+      const edit = currentEdit();
+      $("detailTitle").textContent = `#${d.id} ${d.method}`;
+      $("detailStatus").textContent = d.kind === "analytics" ? "埋点，回放会重新上报" : ((d.title || "业务接口") + (d.writesData ? " · 会改数据" : ""));
+      const headers = (d.headers || []).map((h) => `<tr><td>${esc(h.name)}</td><td>${esc(h.value)}</td></tr>`).join("");
+      let resultHtml = "";
+      if (result) {
+        const cmp = result.comparison || {};
+        const diffs = (cmp.diffs || []).join("、") || "无";
+        const ok = !result.error && result.replayStatus === result.originalStatus;
+        resultHtml = `
+          <div>
+            <label>这次回放</label>
+            <p class="${ok ? "ok" : "fail"}">${result.error ? esc(result.error) : ("HTTP " + esc(result.replayStatus))}${result.droppedAuth ? " · 地址主机已改，未带上登录请求头" : ""} · 与抓包返回${cmp.same ? "一致" : "不同"} · 差异：${esc(diffs)}</p>
+          </div>
+          <div class="split">
+            <div><label>抓包时的返回</label><pre>${esc(pretty(result.originalResponse || d.originalResponse))}</pre></div>
+            <div><label>回放返回</label><pre>${esc(pretty(result.response))}</pre></div>
+          </div>`;
+      } else {
+        resultHtml = `<div><label>抓包时的返回</label><pre>${esc(pretty(d.originalResponse))}</pre></div>`;
+      }
+      box.innerHTML = `
+        ${renderParams(d)}
+        ${renderInvoke(invokeResult || state.invokeResults[d.id])}
+        <div>
+          <label>地址，可以改查询参数后再回放（原样回放）</label>
+          <input id="urlEdit" type="text" value="${esc(edit.url)}">
+        </div>
+        <div>
+          <label>请求头（登录信息已隐藏，回放时仍使用原记录）</label>
+          <table>${headers}</table>
+        </div>
+        <div>
+          <label>请求体</label>
+          <textarea id="bodyEdit">${esc(edit.body)}</textarea>
+        </div>
+        ${(d.otherSamples || []).map((smp) => `<div><label>同接口的另一次抓包：${esc(smp.note || "")} · ${esc(smp.capturedAt || "")}</label><pre>${esc(smp.url)}
+${esc(pretty(smp.response))}</pre></div>`).join("")}
+        ${resultHtml}
+      `;
+      $("urlEdit").addEventListener("input", saveEdit);
+      $("bodyEdit").addEventListener("input", saveEdit);
+      box.querySelectorAll("[data-param]").forEach((el) => {
+        el.addEventListener("input", () => {
+          paramState(d).values[el.dataset.param] = el.value;
+        });
+      });
+      box.querySelectorAll("[data-include]").forEach((el) => {
+        el.addEventListener("change", () => {
+          paramState(d).omit[el.dataset.include] = !el.checked;
+        });
+      });
+      const invokeBtn = $("invokeBtn");
+      if (invokeBtn) invokeBtn.addEventListener("click", invokeCurrent);
+      const resetBtn = $("resetParams");
+      if (resetBtn) resetBtn.addEventListener("click", () => {
+        delete state.paramEdits[d.id];
+        renderDetail();
+      });
+    }
+
+    async function invokeCurrent() {
+      const d = state.detail;
+      if (!d) return;
+      if (d.writesData) {
+        if (!confirm("#" + d.id + " " + d.title + " 会修改真实的报名数据，确定要用这些参数提交吗？")) return;
+      }
+      if (d.kind === "analytics") {
+        if (!confirm("这是埋点请求，发送会再次上报。要继续吗？")) return;
+      }
+      const st = paramState(d);
+      const omit = Object.keys(st.omit).filter((k) => st.omit[k]);
+      const btn = $("invokeBtn");
+      if (btn) btn.disabled = true;
+      try {
+        const data = await api("/api/invoke", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: d.id, params: st.values, omit, confirmWrite: !!d.writesData }),
+        });
+        state.invokeResults[d.id] = data;
+        renderDetail(null, data);
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        const b = $("invokeBtn");
+        if (b) b.disabled = false;
+      }
+    }
+
+    function saveEdit() {
+      if (!state.detail) return;
+      state.edits[state.detail.id] = {
+        url: $("urlEdit").value,
+        body: $("bodyEdit").value,
+      };
+    }
+
+    async function openDetail(id) {
+      state.current = id;
+      state.detail = await api("/api/requests/" + id);
+      renderList();
+      renderDetail();
+    }
+
+    async function loadHistory() {
+      const data = await api("/api/history");
+      const box = $("history");
+      if (!data.runs.length) {
+        box.innerHTML = '<div class="status">还没有回放记录</div>';
+        return;
+      }
+      box.innerHTML = data.runs.slice(0, 8).map((run) => {
+        const ids = (run.summary || []).map((s) => "#" + s.id).join(" ");
+        return `<button data-stamp="${esc(run.stamp)}">${esc(run.stamp)} · ${esc(ids)}</button>`;
+      }).join("");
+    }
+
+    async function replay(ids) {
+      if (!ids.length) {
+        alert("请先勾选要回放的接口");
+        return;
+      }
+      const writers = ids.filter((id) => (state.requests.find((r) => r.id === id) || {}).writesData);
+      if (writers.length) {
+        if (!confirm("选中的 " + writers.map((i) => "#" + i).join("、") + " 会修改真实的报名数据，回放会真的提交。要继续吗？")) return;
+      }
+      if (ids.some((id) => (state.requests.find((r) => r.id === id) || {}).kind === "analytics")) {
+        if (!confirm("选中的请求里有埋点，回放会再次上报。要继续吗？")) return;
+      }
+      if (state.detail) saveEdit();
+      const overrides = {};
+      for (const id of ids) {
+        const edit = state.edits[id];
+        if (!edit) continue;
+        const item = state.requests.find((r) => r.id === id);
+        const detailBody = state.detail && state.detail.id === id ? (state.detail.body || "") : null;
+        const changed = {};
+        if (item && edit.url && edit.url !== item.url) changed.url = edit.url;
+        if (detailBody !== null && edit.body !== detailBody) changed.body = edit.body;
+        else if (edit.bodyChanged) changed.body = edit.body;
+        if (Object.keys(changed).length) overrides[id] = changed;
+      }
+      $("replaySelected").disabled = true;
+      $("replayCurrent").disabled = true;
+      try {
+        const data = await api("/api/replay", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids, overrides, confirmWrite: ids.some((id) => (state.requests.find((r) => r.id === id) || {}).writesData) }),
+        });
+        const mine = data.results.find((r) => r.id === state.current) || data.results[0];
+        if (mine && mine.id !== state.current) await openDetail(mine.id);
+        renderDetail(mine);
+        await loadHistory();
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        $("replaySelected").disabled = false;
+        $("replayCurrent").disabled = false;
+      }
+    }
+
+    $("list").addEventListener("click", (ev) => {
+      const check = ev.target.closest("input[data-check]");
+      if (check) {
+        const id = Number(check.dataset.check);
+        if (check.checked) state.selected.add(id);
+        else state.selected.delete(id);
+        return;
+      }
+      const row = ev.target.closest(".row");
+      if (row) openDetail(Number(row.dataset.id));
+    });
+
+    $("selectApi").addEventListener("click", () => {
+      state.selected = new Set(state.requests.filter((r) => r.kind !== "analytics").map((r) => r.id));
+      renderList();
+    });
+    $("replaySelected").addEventListener("click", () => replay([...state.selected]));
+    $("replayCurrent").addEventListener("click", () => {
+      if (state.current) replay([state.current]);
+    });
+    $("history").addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("button[data-stamp]");
+      if (!btn) return;
+      const data = await api("/api/history/" + btn.dataset.stamp);
+      const first = data.results[0];
+      if (!first) return;
+      await openDetail(first.id);
+      renderDetail({
+        ...first,
+        originalResponse: state.detail.originalResponse,
+        comparison: first.comparison || { same: false, diffs: ["历史结果未保存对比"] },
+      });
+    });
+
+    (async function init() {
+      const data = await api("/api/requests");
+      state.requests = data.requests;
+      $("subtitle").textContent = (data.name || "") + " · " + (data.appid || "");
+      state.selected = new Set(state.requests.filter((r) => r.kind !== "analytics").map((r) => r.id));
+      renderList();
+      if (state.requests[0]) await openDetail(state.requests[0].id);
+      await loadHistory();
+    })().catch((err) => {
+      $("subtitle").textContent = err.message;
+    });
+  </script>
+</body>
+</html>
