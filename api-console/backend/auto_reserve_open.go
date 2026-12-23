@@ -277,11 +277,15 @@ func (s *arOpenScheduler) prepare(jobID uint, activityID string) {
 	s.mu.Lock()
 	t := s.jobs[jobID][activityID]
 	active := s.active[jobID]
+	var target arOpenTarget
+	ok := active && t != nil && !t.Finished
+	if ok {
+		target = *t
+	}
 	s.mu.Unlock()
-	if !active || t == nil || t.Finished {
+	if !ok {
 		return
 	}
-	target := *t
 	arOpenPrepareFunc(jobID, target)
 }
 
@@ -353,7 +357,12 @@ func (s *arOpenScheduler) fastLoop(jobID uint, t *arOpenTarget, done <-chan stru
 		attempts++
 		out := arTrySkipped
 		if release, ok := arClaimActivity(jobID, t.ActivityID); ok {
+			stall := time.AfterFunc(8*time.Second, func() {
+				appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName,
+					Message: "到点直接提交仍在等待接口返回，尚未结束", DryRun: cfg.DryRun})
+			})
 			out = arOpenSubmitFunc(jobID, view.AccountName, cfg, *t, waiting)
+			stall.Stop()
 			release()
 		}
 		if out != arTrySkipped && out != arTryStop {
@@ -566,46 +575,44 @@ func arOpenPrepare(jobID uint, t arOpenTarget) {
 	if jobShouldSkip(jobID, t.ActivityID, cfg.DryRun) {
 		return
 	}
-	arWithProxyAccount(view.AccountName, jobID, func() {
-		detail, err := arFetchDetail(t.ActivityID)
-		if err != nil {
-			appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前准备：拉详情失败，开放后再按原流程处理：" + err.Error()})
-			return
+	detail, err := arFetchDetailAsFn(t.ActivityID, view.AccountName)
+	if err != nil {
+		appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前准备：拉详情失败，开放后再按原流程处理：" + err.Error()})
+		return
+	}
+	notes := []string{}
+	needSign := false
+	for _, f := range arActivityAttachments(detail) {
+		if arAttachmentSignType(f) == 1 {
+			needSign = true
+			break
 		}
-		notes := []string{}
-		needSign := false
-		for _, f := range arActivityAttachments(detail) {
-			if arAttachmentSignType(f) == 1 {
-				needSign = true
-				break
-			}
+	}
+	if needSign {
+		if _, _, ok := arPreparedSigGet(jobID, cfg.ContactName); ok {
+			notes = append(notes, "签字已准备")
+		} else if u, ocr, err := arUploadAndOCRSignatureForJob(jobID, view.AccountName, cfg.ContactName, false); err != nil {
+			notes = append(notes, "签字准备失败（开放后会再试）："+err.Error())
+		} else {
+			arPreparedSigPut(jobID, cfg.ContactName, u, ocr)
+			notes = append(notes, "签字已提前上传并识别")
 		}
-		if needSign {
-			if _, _, ok := arPreparedSigGet(jobID, cfg.ContactName); ok {
-				notes = append(notes, "签字已准备")
-			} else if u, ocr, err := arUploadAndOCRSignatureForJob(jobID, cfg.ContactName, false); err != nil {
-				notes = append(notes, "签字准备失败（开放后会再试）："+err.Error())
-			} else {
-				arPreparedSigPut(jobID, cfg.ContactName, u, ocr)
-				notes = append(notes, "签字已提前上传并识别")
-			}
+	}
+	if arNeedsBaby(detail) {
+		if _, ok := arPreparedBabyGet(jobID, t.ActivityID); ok {
+			notes = append(notes, "宝宝已准备")
+		} else if babies, err := arFetchBabiesAs(arAnyStr(detail["id"]), arAnyStr(detail["suitableAge"]), view.AccountName); err != nil {
+			notes = append(notes, "宝宝列表准备失败（开放后会再试）："+err.Error())
+		} else if id, reason := arFirstSelectableBabyID(babies); id == nil {
+			notes = append(notes, "宝宝列表暂无可选："+reason)
+		} else {
+			arPreparedBabyPut(jobID, t.ActivityID, []any{id})
+			notes = append(notes, "宝宝已提前选定")
 		}
-		if arNeedsBaby(detail) {
-			if _, ok := arPreparedBabyGet(jobID, t.ActivityID); ok {
-				notes = append(notes, "宝宝已准备")
-			} else if babies, err := arFetchBabies(arAnyStr(detail["id"]), arAnyStr(detail["suitableAge"])); err != nil {
-				notes = append(notes, "宝宝列表准备失败（开放后会再试）："+err.Error())
-			} else if id, reason := arFirstSelectableBabyID(babies); id == nil {
-				notes = append(notes, "宝宝列表暂无可选："+reason)
-			} else {
-				arPreparedBabyPut(jobID, t.ActivityID, []any{id})
-				notes = append(notes, "宝宝已提前选定")
-			}
-		}
-		if len(notes) == 0 {
-			notes = append(notes, "无需签字和宝宝，开放后直接提交")
-		}
-		appendJobLog(jobID, AutoReserveLogEntry{Level: "info", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName,
-			Message: "开放前准备完成：" + strings.Join(notes, "；")})
-	})
+	}
+	if len(notes) == 0 {
+		notes = append(notes, "无需签字和宝宝，开放后直接提交")
+	}
+	appendJobLog(jobID, AutoReserveLogEntry{Level: "info", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName,
+		Message: "开放前准备完成：" + strings.Join(notes, "；")})
 }

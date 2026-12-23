@@ -16,6 +16,10 @@ import (
 
 // uploadSignaturePNGBytes 把 PNG 上传到 TOS，返回 signatureUrl。供报名弹窗与自动预约共用。
 func uploadSignaturePNGBytes(png []byte) (signatureURL string, key string, hostOut string, err error) {
+	return uploadSignaturePNGBytesAs(png, "")
+}
+
+func uploadSignaturePNGBytesAs(png []byte, account string) (signatureURL string, key string, hostOut string, err error) {
 	if len(png) < 8 || !bytes.Equal(png[:8], []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
 		return "", "", "", fmt.Errorf("签名图片不是 PNG")
 	}
@@ -28,7 +32,7 @@ func uploadSignaturePNGBytes(png []byte) (signatureURL string, key string, hostO
 		return "", "", "", err
 	}
 	tb := `{"business":"map","ispType":"tos"}`
-	st, text, sendErr := proxySaved(rec, "POST", base+"/material-center/material/v1/token", &tb, 20*time.Second)
+	st, text, sendErr := proxySavedAs(rec, "POST", base+"/material-center/material/v1/token", &tb, 20*time.Second, account)
 	if sendErr != nil {
 		return "", "", "", fmt.Errorf("获取上传凭证失败：%w", sendErr)
 	}

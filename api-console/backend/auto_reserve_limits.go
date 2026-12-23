@@ -165,7 +165,9 @@ var (
 	arLimitDetailMu    sync.Mutex
 	arLimitDetailCache = map[string]arLimitDetailEntry{}
 	// 可在测试中替换
-	arLimitFetchDetail = arFetchDetailAs
+	arLimitFetchDetail = func(activityID, account string) (map[string]any, error) {
+		return arFetchDetailAsFn(activityID, account)
+	}
 )
 
 func arLimitDetailPut(activityID string, detail map[string]any) {
