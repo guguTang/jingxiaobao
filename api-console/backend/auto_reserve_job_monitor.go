@@ -90,6 +90,17 @@ func (m *autoReserveJobMonitor) stopJob(id uint) {
 func (m *autoReserveJobMonitor) status(id uint) map[string]any {
 	m.mu.Lock()
 	lp := m.loops[id]
+	running := false
+	lastTick, lastError, nextRunAt, nextRunReason := "", "", "", ""
+	tickCount := 0
+	if lp != nil {
+		running = lp.running
+		lastTick = lp.lastTick
+		lastError = lp.lastError
+		tickCount = lp.tickCount
+		nextRunAt = lp.nextRunAt
+		nextRunReason = lp.nextRunReason
+	}
 	m.mu.Unlock()
 	view, row, err := getAutoReserveJob(id)
 	out := map[string]any{"jobId": id, "loopRunning": false}
@@ -106,12 +117,12 @@ func (m *autoReserveJobMonitor) status(id uint) map[string]any {
 		out["doneCount"] = doneCount
 	}
 	if lp != nil {
-		out["loopRunning"] = lp.running
-		out["lastTick"] = lp.lastTick
-		out["lastError"] = lp.lastError
-		out["tickCount"] = lp.tickCount
-		out["nextRunAt"] = lp.nextRunAt
-		out["nextRunReason"] = lp.nextRunReason
+		out["loopRunning"] = running
+		out["lastTick"] = lastTick
+		out["lastError"] = lastError
+		out["tickCount"] = tickCount
+		out["nextRunAt"] = nextRunAt
+		out["nextRunReason"] = nextRunReason
 	}
 	return out
 }

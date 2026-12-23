@@ -20,23 +20,17 @@ type autoReserveMonitor struct {
 	tickCount int
 }
 
-var (
-	arProxyAccountMu sync.Mutex
-	arProxyAccount   string
-	arProxyJobID     uint
-)
-
-func arWithProxyAccount(account string, jobID uint, fn func()) {
-	arProxyAccountMu.Lock()
-	defer arProxyAccountMu.Unlock()
-	arProxyAccount = account
-	arProxyJobID = jobID
-	defer func() { arProxyAccount = ""; arProxyJobID = 0 }()
-	fn()
-}
+// 任务请求必须显式带上该任务的登录身份。以前用全局 arProxyAccount，并用不可重入的
+// arProxyAccountMu 包住整段回调；回调里再调 arFetchDetail 会再次加同一把锁，监控循环
+// 会永久卡住，到点直接提交也会堵在这把锁上。账号改为沿调用链传递后，普通轮询和到点
+// 提交可以并行，互不等待对方的网络请求。
 
 func arProxySaved(rec *Record, method, rawURL string, body *string, timeout time.Duration) (int, string, error) {
-	return proxySavedAs(rec, method, rawURL, body, timeout, arProxyAccount)
+	return arProxySavedAs(rec, method, rawURL, body, timeout, "")
+}
+
+func arProxySavedAs(rec *Record, method, rawURL string, body *string, timeout time.Duration, account string) (int, string, error) {
+	return proxySavedAs(rec, method, rawURL, body, timeout, account)
 }
 
 var arMonitor = &autoReserveMonitor{}
@@ -46,15 +40,15 @@ func (m *autoReserveMonitor) status() map[string]any {
 	defer m.mu.Unlock()
 	cfg := arStore.getConfig()
 	return map[string]any{
-		"loopRunning":   m.running,
-		"enabled":       cfg.Enabled,
-		"dryRun":        cfg.DryRun,
-		"intervalSec":   cfg.IntervalSeconds,
-		"lastTick":      m.lastTick,
-		"lastError":     m.lastError,
-		"tickCount":     m.tickCount,
-		"hasSignature":  arStore.hasSignatureFile(),
-		"doneCount":     len(arStore.doneSnapshot()),
+		"loopRunning":  m.running,
+		"enabled":      cfg.Enabled,
+		"dryRun":       cfg.DryRun,
+		"intervalSec":  cfg.IntervalSeconds,
+		"lastTick":     m.lastTick,
+		"lastError":    m.lastError,
+		"tickCount":    m.tickCount,
+		"hasSignature": arStore.hasSignatureFile(),
+		"doneCount":    len(arStore.doneSnapshot()),
 	}
 }
 
@@ -273,11 +267,11 @@ func arSearchRows(cfg AutoReserveConfig) ([]map[string]any, error) {
 }
 
 func arFetchDetail(activityID string) (map[string]any, error) {
-	arProxyAccountMu.Lock()
-	account := arProxyAccount
-	arProxyAccountMu.Unlock()
-	return arFetchDetailAs(activityID, account)
+	return arFetchDetailAs(activityID, "")
 }
+
+// 可在测试中替换，用来模拟慢详情请求。
+var arFetchDetailAsFn = arFetchDetailAs
 
 // arFetchDetailAs 用指定登录身份拉活动详情；account 为空时用当前选中的登录身份。
 func arFetchDetailAs(activityID, account string) (map[string]any, error) {
@@ -312,6 +306,10 @@ func arFetchDetailAs(activityID, account string) (map[string]any, error) {
 }
 
 func arFetchBabies(activityID, suitableAge string) ([]any, error) {
+	return arFetchBabiesAs(activityID, suitableAge, "")
+}
+
+func arFetchBabiesAs(activityID, suitableAge, account string) ([]any, error) {
 	it, rec, err := findTemplatePreferID(30, "parent/getStatus")
 	if err != nil {
 		it, rec, err = findTemplateByPath("ai-xiaobao-service/api/xiaobao/")
@@ -328,7 +326,7 @@ func arFetchBabies(activityID, suitableAge string) ([]any, error) {
 	q.Set("activityId", activityID)
 	q.Set("suitableAge", suitableAge)
 	target := base.Scheme + "://" + base.Host + "/ai-xiaobao-service/api/xiaobao/parent/listBabiesWithSuitableAge?" + q.Encode()
-	status, text, sendErr := arProxySaved(rec, "GET", target, nil, 20*time.Second)
+	status, text, sendErr := arProxySavedAs(rec, "GET", target, nil, 20*time.Second, account)
 	if sendErr != nil {
 		return nil, sendErr
 	}
@@ -366,12 +364,20 @@ func arUploadAndOCRSignature(contactName string, dryRun bool) (string, any, erro
 }
 
 func arDoSignatureUpload(pngDataURL string) (string, error) {
+	return arDoSignatureUploadAs(pngDataURL, "")
+}
+
+func arDoSignatureUploadAs(pngDataURL, account string) (string, error) {
 	// 构造一个假的 http 请求太重；直接复制 handleSignatureUpload 的核心太长。
 	// 这里调用已有的上传实现：把 png 交给与 signature.go 相同的路径。
-	return arSignatureUploadDataURL(pngDataURL)
+	return arSignatureUploadDataURLAs(pngDataURL, account)
 }
 
 func arDoSignatureOCR(contactName, signatureURL string) (bool, any, error) {
+	return arDoSignatureOCRAs(contactName, signatureURL, "")
+}
+
+func arDoSignatureOCRAs(contactName, signatureURL, account string) (bool, any, error) {
 	it, rec, err := signatureTemplate()
 	if err != nil {
 		return false, nil, err
@@ -383,7 +389,7 @@ func arDoSignatureOCR(contactName, signatureURL string) (bool, any, error) {
 	}
 	b, _ := json.Marshal(map[string]any{"contactName": contactName, "signatureUrl": signatureURL})
 	body := string(b)
-	status, text, sendErr := arProxySaved(rec, "POST", base+"/ai-xiaobao-service/api/xiaobao/activity/register/ocr/result", &body, 30*time.Second)
+	status, text, sendErr := arProxySavedAs(rec, "POST", base+"/ai-xiaobao-service/api/xiaobao/activity/register/ocr/result", &body, 30*time.Second, account)
 	if sendErr != nil {
 		return false, nil, sendErr
 	}

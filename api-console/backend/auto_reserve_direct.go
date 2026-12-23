@@ -61,96 +61,96 @@ func arBuildPreparedPayload(jobID uint, account string, cfg AutoReserveConfig, t
 	}
 	var payload map[string]any
 	result := arTryFailed
-	arWithProxyAccount(account, jobID, func() {
-		detail, err := arFetchDetail(t.ActivityID)
-		if err != nil {
-			return
+	detail, err := arFetchDetailAsFn(t.ActivityID, account)
+	if err != nil {
+		appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求：拉详情失败：" + err.Error(), DryRun: cfg.DryRun})
+		return payload, result
+	}
+	arLimitDetailPut(t.ActivityID, detail)
+	if bad, why := arPeopleLimitMismatch(cfg.peopleLimits(), detail); bad {
+		appendJobLog(jobID, AutoReserveLogEntry{Level: "skip", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "不符合监控范围的人员限制，不记录报名请求：" + why, DryRun: cfg.DryRun})
+		result = arTryLimitMismatch
+		return payload, result
+	}
+	files := arActivityAttachments(detail)
+	needSign := false
+	for _, f := range files {
+		if arAttachmentSignType(f) == 1 {
+			needSign = true
+			break
 		}
-		arLimitDetailPut(t.ActivityID, detail)
-		if bad, why := arPeopleLimitMismatch(cfg.peopleLimits(), detail); bad {
-			appendJobLog(jobID, AutoReserveLogEntry{Level: "skip", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "不符合监控范围的人员限制，不记录报名请求：" + why, DryRun: cfg.DryRun})
-			result = arTryLimitMismatch
-			return
+	}
+	viewHasSig := false
+	if v, _, err := getAutoReserveJob(jobID); err == nil && v != nil {
+		viewHasSig = v.HasSignature
+	}
+	miss := arMissingConfigForJob(cfg, needSign, viewHasSig)
+	if strings.TrimSpace(cfg.ContactPhone) == "" {
+		miss = append(miss, "联系电话")
+	}
+	if strings.TrimSpace(cfg.Address) == "" {
+		miss = append(miss, "家庭详细住址")
+	}
+	if len(miss) > 0 {
+		appendJobLog(jobID, AutoReserveLogEntry{Level: "fail", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求失败，缺配置：" + strings.Join(miss, "、"), DryRun: cfg.DryRun})
+		result = arTryStop
+		return payload, result
+	}
+	babyIDs := []any{}
+	if arNeedsBaby(detail) {
+		if ids, ok := arPreparedBabyGet(jobID, t.ActivityID); ok {
+			babyIDs = ids
+		} else {
+			babies, err := arFetchBabiesAs(arAnyStr(detail["id"]), arAnyStr(detail["suitableAge"]), account)
+			if err != nil {
+				appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求：宝宝列表失败：" + err.Error(), DryRun: cfg.DryRun})
+				return payload, result
+			}
+			id, reason := arFirstSelectableBabyID(babies)
+			if id == nil {
+				appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求：" + reason, DryRun: cfg.DryRun})
+				return payload, result
+			}
+			babyIDs = []any{id}
+			arPreparedBabyPut(jobID, t.ActivityID, babyIDs)
 		}
-		files := arActivityAttachments(detail)
-		needSign := false
-		for _, f := range files {
-			if arAttachmentSignType(f) == 1 {
-				needSign = true
-				break
+	}
+	sigURL := ""
+	var ocrResult any
+	if needSign {
+		if u, ocr, ok := arPreparedSigGet(jobID, cfg.ContactName); ok && !cfg.DryRun {
+			sigURL, ocrResult = u, ocr
+		} else {
+			u, ocr, err := arUploadAndOCRSignatureForJob(jobID, account, cfg.ContactName, cfg.DryRun)
+			if err != nil {
+				appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求：签字失败：" + err.Error(), DryRun: cfg.DryRun})
+				return payload, result
+			}
+			sigURL, ocrResult = u, ocr
+			if !cfg.DryRun {
+				arPreparedSigPut(jobID, cfg.ContactName, u, ocr)
 			}
 		}
-		viewHasSig := false
-		if v, _, err := getAutoReserveJob(jobID); err == nil && v != nil {
-			viewHasSig = v.HasSignature
-		}
-		miss := arMissingConfigForJob(cfg, needSign, viewHasSig)
-		if strings.TrimSpace(cfg.ContactPhone) == "" {
-			miss = append(miss, "联系电话")
-		}
-		if strings.TrimSpace(cfg.Address) == "" {
-			miss = append(miss, "家庭详细住址")
-		}
-		if len(miss) > 0 {
-			appendJobLog(jobID, AutoReserveLogEntry{Level: "fail", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求失败，缺配置：" + strings.Join(miss, "、"), DryRun: cfg.DryRun})
-			result = arTryStop
-			return
-		}
-		babyIDs := []any{}
-		if arNeedsBaby(detail) {
-			if ids, ok := arPreparedBabyGet(jobID, t.ActivityID); ok {
-				babyIDs = ids
-			} else {
-				babies, err := arFetchBabies(arAnyStr(detail["id"]), arAnyStr(detail["suitableAge"]))
-				if err != nil {
-					return
-				}
-				id, reason := arFirstSelectableBabyID(babies)
-				if id == nil {
-					appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求：" + reason, DryRun: cfg.DryRun})
-					return
-				}
-				babyIDs = []any{id}
-				arPreparedBabyPut(jobID, t.ActivityID, babyIDs)
-			}
-		}
-		sigURL := ""
-		var ocrResult any
-		if needSign {
-			if u, ocr, ok := arPreparedSigGet(jobID, cfg.ContactName); ok && !cfg.DryRun {
-				sigURL, ocrResult = u, ocr
-			} else {
-				u, ocr, err := arUploadAndOCRSignatureForJob(jobID, cfg.ContactName, cfg.DryRun)
-				if err != nil {
-					appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求：签字失败：" + err.Error(), DryRun: cfg.DryRun})
-					return
-				}
-				sigURL, ocrResult = u, ocr
-				if !cfg.DryRun {
-					arPreparedSigPut(jobID, cfg.ContactName, u, ocr)
-				}
-			}
-		}
-		atts, err := arBuildAttachmentList(files, sigURL, ocrResult)
-		if err != nil {
-			appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求：" + err.Error(), DryRun: cfg.DryRun})
-			result = arTryStop
-			return
-		}
-		activityID := detail["id"]
-		if activityID == nil {
-			activityID = t.ActivityID
-		}
-		payload = map[string]any{
-			"activityId": activityID, "babyIdList": babyIDs,
-			"contactName": cfg.ContactName, "contactPhone": cfg.ContactPhone,
-			"parentIdentityList": cfg.ParentIdentityList, "district": cfg.District,
-			"provId": cfg.ProvID, "cityId": cfg.CityID, "areaId": cfg.AreaID, "streetId": cfg.StreetID,
-			"address": cfg.Address, "waitingFlag": false, "attachmentList": atts,
-		}
-		arPreparedPayloadPut(jobID, t.ActivityID, payload)
-		result = arTrySubmitted
-	})
+	}
+	atts, err := arBuildAttachmentList(files, sigURL, ocrResult)
+	if err != nil {
+		appendJobLog(jobID, AutoReserveLogEntry{Level: "warn", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Message: "开放前记录报名请求：" + err.Error(), DryRun: cfg.DryRun})
+		result = arTryStop
+		return payload, result
+	}
+	activityID := detail["id"]
+	if activityID == nil {
+		activityID = t.ActivityID
+	}
+	payload = map[string]any{
+		"activityId": activityID, "babyIdList": babyIDs,
+		"contactName": cfg.ContactName, "contactPhone": cfg.ContactPhone,
+		"parentIdentityList": cfg.ParentIdentityList, "district": cfg.District,
+		"provId": cfg.ProvID, "cityId": cfg.CityID, "areaId": cfg.AreaID, "streetId": cfg.StreetID,
+		"address": cfg.Address, "waitingFlag": false, "attachmentList": atts,
+	}
+	arPreparedPayloadPut(jobID, t.ActivityID, payload)
+	result = arTrySubmitted
 	if payload != nil {
 		appendJobLog(jobID, AutoReserveLogEntry{Level: "info", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName,
 			Message: "已提前记录报名请求，到报名开始前直接提交", PayloadSummary: arPayloadSummary(payload), DryRun: cfg.DryRun})
@@ -205,46 +205,44 @@ func arOpenSubmitPrepared(jobID uint, account string, cfg AutoReserveConfig, t a
 		return arTrySubmitted
 	}
 	outcome := arTryFailed
-	arWithProxyAccount(account, jobID, func() {
-		_, rec, err := findTemplateByPath("activity/register")
-		if err != nil {
-			outcome = arTryStop
-			return
+	_, rec, err := findTemplateByPath("activity/register")
+	if err != nil {
+		outcome = arTryStop
+		return outcome
+	}
+	b, _ := json.Marshal(body)
+	bs := string(b)
+	status, text, sendErr := arProxySavedAs(rec, "POST", rec.URL, &bs, 20*time.Second, account)
+	if sendErr != nil {
+		outcome = arTryFailed
+		return outcome
+	}
+	var parsed map[string]any
+	_ = json.Unmarshal([]byte(text), &parsed)
+	code := arAnyStr(arMap(parsed["status"])["code"])
+	desc := arAnyStr(arMap(parsed["status"])["desc"])
+	if status >= 200 && status < 300 && (code == "200" || code == "") {
+		msg := "报名成功："
+		if waiting {
+			msg = "候补成功："
 		}
-		b, _ := json.Marshal(body)
-		bs := string(b)
-		status, text, sendErr := arProxySaved(rec, "POST", rec.URL, &bs, 20*time.Second)
-		if sendErr != nil {
-			outcome = arTryFailed
-			return
-		}
-		var parsed map[string]any
-		_ = json.Unmarshal([]byte(text), &parsed)
-		code := arAnyStr(arMap(parsed["status"])["code"])
-		desc := arAnyStr(arMap(parsed["status"])["desc"])
-		if status >= 200 && status < 300 && (code == "200" || code == "") {
-			msg := "报名成功："
-			if waiting {
-				msg = "候补成功："
-			}
-			appendJobLog(jobID, AutoReserveLogEntry{Level: "success", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Waiting: waiting, Message: msg + desc, PayloadSummary: summary})
-			jobMarkDone(jobID, t.ActivityID, "registered")
-			arBreakerRecordSuccess(jobID, t.ActivityID)
-			outcome = arTrySubmitted
-			return
-		}
-		switch {
-		case arRegisterAlreadyDesc(desc):
-			outcome = arTryClosed
-		case !waiting && arRegisterFullDesc(desc):
-			outcome = arTryFull
-		case arRegisterNotStartedDesc(desc):
-			outcome = arTryNotYet
-		default:
-			outcome = arTryFailed
-		}
-		_ = fmt.Sprint(code)
-	})
+		appendJobLog(jobID, AutoReserveLogEntry{Level: "success", ActivityID: t.ActivityID, ActivityName: t.Name, OrgID: t.OrgID, OrgName: t.OrgName, Waiting: waiting, Message: msg + desc, PayloadSummary: summary})
+		jobMarkDone(jobID, t.ActivityID, "registered")
+		arBreakerRecordSuccess(jobID, t.ActivityID)
+		outcome = arTrySubmitted
+		return outcome
+	}
+	switch {
+	case arRegisterAlreadyDesc(desc):
+		outcome = arTryClosed
+	case !waiting && arRegisterFullDesc(desc):
+		outcome = arTryFull
+	case arRegisterNotStartedDesc(desc):
+		outcome = arTryNotYet
+	default:
+		outcome = arTryFailed
+	}
+	_ = fmt.Sprint(code)
 	return outcome
 }
 

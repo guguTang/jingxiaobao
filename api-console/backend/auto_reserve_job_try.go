@@ -58,194 +58,192 @@ func arTryReserveJobWithOptions(jobID uint, account string, cfg AutoReserveConfi
 		}
 		arBreakerRecordFailure(jobID, activityID, activityName, orgID, orgName, reason, false)
 	}
-	arWithProxyAccount(account, jobID, func() {
-		// 已正式处理（报名成功或永久不可约）的活动不再报名
-		if jobShouldSkip(jobID, activityID, cfg.DryRun) {
-			return
-		}
-		// 熔断中的活动：跳过详情、签字上传和报名提交，不写日志（熔断时已写过一次）
-		if !cfg.DryRun && !opt.IgnoreBreaker && arBreakerSkip(jobID, activityID, time.Now()) {
-			return
-		}
-		detail, err := arFetchDetail(activityID)
-		if err != nil {
-			logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: "拉详情失败：" + err.Error(), DryRun: cfg.DryRun})
-			outcome = arTryFailed
-			return
-		}
-		arLimitDetailPut(activityID, detail)
-		if bad, why := arPeopleLimitMismatch(cfg.peopleLimits(), detail); bad {
-			logIt(AutoReserveLogEntry{Level: "skip", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: "不符合监控范围的人员限制，不预约：" + why, DryRun: cfg.DryRun})
-			outcome = arTryClosed
-			return
-		}
-		mode := arRegisterModeOf(detail)
-		early := false
-		if !mode.CanSubmit && opt.AllowEarlySubmit && mode.Reason == "未到报名时间" {
-			// 提前窗口：本地时间还没到报名开始，但本机时钟可能比服务器慢，直接提交由服务器判断
-			early = true
-			mode.CanSubmit = true
-		}
-		if !mode.CanSubmit {
-			permanent := arPermanentSkip(mode.Reason)
-			msg := "不可预约：" + mode.Reason
-			if permanent {
-				msg += "（以后不再尝试）"
-			} else {
-				msg += "（暂时不可约，下一轮再看）"
-			}
-			logIt(AutoReserveLogEntry{Level: "skip", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: msg, DryRun: cfg.DryRun})
-			if permanent {
-				jobMarkDone(jobID, activityID, "closed")
-			}
-			if mode.Reason == "未到报名时间" {
-				outcome = arTryNotYet
-			} else {
-				outcome = arTryClosed
-			}
-			return
-		}
-		files := arActivityAttachments(detail)
-		needSign := false
-		for _, f := range files {
-			if arAttachmentSignType(f) == 1 {
-				needSign = true
-				break
-			}
-		}
-		viewHasSig := false
-		if v, _, err := getAutoReserveJob(jobID); err == nil && v != nil {
-			viewHasSig = v.HasSignature
-		}
-		miss := arMissingConfigForJob(cfg, needSign, viewHasSig)
-		if strings.TrimSpace(cfg.ContactPhone) == "" {
-			miss = append(miss, "联系电话")
-		}
-		if strings.TrimSpace(cfg.Address) == "" {
-			miss = append(miss, "家庭详细住址")
-		}
-		if len(miss) > 0 {
-			logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: "缺配置：" + strings.Join(miss, "、"), DryRun: cfg.DryRun})
-			outcome = arTryStop
-			return
-		}
-		babyIDs := []any{}
-		if arNeedsBaby(detail) {
-			if ids, ok := arPreparedBabyGet(jobID, activityID); opt.Fast && ok {
-				babyIDs = ids
-			} else {
-				babies, err := arFetchBabies(arAnyStr(detail["id"]), arAnyStr(detail["suitableAge"]))
-				if err != nil {
-					logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: "宝宝列表失败：" + err.Error(), DryRun: cfg.DryRun})
-					outcome = arTryFailed
-					return
-				}
-				id, reason := arFirstSelectableBabyID(babies)
-				if id == nil {
-					logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: reason, DryRun: cfg.DryRun})
-					outcome = arTryFailed
-					return
-				}
-				babyIDs = []any{id}
-				if opt.Fast {
-					arPreparedBabyPut(jobID, activityID, babyIDs)
-				}
-			}
-		}
-		sigURL := ""
-		var ocrResult any
-		if needSign {
-			u, ocr, cached := "", any(nil), false
-			if opt.Fast && !cfg.DryRun {
-				u, ocr, cached = arPreparedSigGet(jobID, cfg.ContactName)
-			}
-			var err error
-			if !cached {
-				u, ocr, err = arUploadAndOCRSignatureForJob(jobID, cfg.ContactName, cfg.DryRun)
-			}
-			if err == nil && opt.Fast && !cfg.DryRun && !cached {
-				arPreparedSigPut(jobID, cfg.ContactName, u, ocr)
-			}
-			if err != nil {
-				logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: "签字失败：" + err.Error(), DryRun: cfg.DryRun})
-				outcome = arTryFailed
-				return
-			}
-			sigURL = u
-			ocrResult = ocr
-		}
-		atts, err := arBuildAttachmentList(files, sigURL, ocrResult)
-		if err != nil {
-			logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: err.Error(), DryRun: cfg.DryRun})
-			outcome = arTryFailed
-			return
-		}
-		payload := map[string]any{
-			"activityId": detail["id"], "babyIdList": babyIDs,
-			"contactName": cfg.ContactName, "contactPhone": cfg.ContactPhone,
-			"parentIdentityList": cfg.ParentIdentityList, "district": cfg.District,
-			"provId": cfg.ProvID, "cityId": cfg.CityID, "areaId": cfg.AreaID, "streetId": cfg.StreetID,
-			"address": cfg.Address, "waitingFlag": mode.Waiting, "attachmentList": atts,
-		}
-		summary := arPayloadSummary(payload)
-		if cfg.DryRun {
-			appendJobLog(jobID, AutoReserveLogEntry{
-				Level: "success", ActivityID: activityID, ActivityName: activityName,
-				OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, DryRun: true,
-				Message: "演练成功：已组装报名请求，未真实提交（dryRun）", PayloadSummary: summary,
-			})
-			jobMarkDrySeen(jobID, activityID)
-			outcome = arTrySubmitted
-			return
-		}
-		it, rec, err := findTemplateByPath("activity/register")
-		if err != nil {
-			appendJobLog(jobID, AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, Message: err.Error(), DryRun: false})
-			outcome = arTryFailed
-			return
-		}
-		_ = it
-		bodyBytes, _ := json.Marshal(payload)
-		body := string(bodyBytes)
-		status, text, sendErr := arProxySaved(rec, "POST", rec.URL, &body, 20*time.Second)
-		if sendErr != nil {
-			logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: "报名请求失败：" + sendErr.Error(), PayloadSummary: summary})
-			recordFail("请求失败")
-			outcome = arTryFailed
-			return
-		}
-		var parsed map[string]any
-		_ = json.Unmarshal([]byte(text), &parsed)
-		code := arAnyStr(arMap(parsed["status"])["code"])
-		desc := arAnyStr(arMap(parsed["status"])["desc"])
-		if status >= 200 && status < 300 && (code == "200" || code == "") {
-			appendJobLog(jobID, AutoReserveLogEntry{Level: "success", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: "报名成功：" + desc, PayloadSummary: summary})
-			jobMarkDone(jobID, activityID, "registered")
-			arBreakerRecordSuccess(jobID, activityID)
-			outcome = arTrySubmitted
-			if early {
-				outcome = arTryEarlySubmitted
-			}
-			return
-		}
-		failMsg := fmt.Sprintf("报名失败 HTTP %d code=%s desc=%s", status, code, desc)
-		if early {
-			logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: "提前窗口提交未成功：" + failMsg, PayloadSummary: summary})
-			outcome = arTryEarlyRejected
-			return
-		}
-		logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: failMsg, PayloadSummary: summary})
-		if arRegisterNotStartedDesc(desc) {
-			outcome = arTryNotYet
-			return
-		}
-		recordFail(failMsg)
+	// 已正式处理（报名成功或永久不可约）的活动不再报名
+	if jobShouldSkip(jobID, activityID, cfg.DryRun) {
+		return outcome
+	}
+	// 熔断中的活动：跳过详情、签字上传和报名提交，不写日志（熔断时已写过一次）
+	if !cfg.DryRun && !opt.IgnoreBreaker && arBreakerSkip(jobID, activityID, time.Now()) {
+		return outcome
+	}
+	detail, err := arFetchDetailAsFn(activityID, account)
+	if err != nil {
+		logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: "拉详情失败：" + err.Error(), DryRun: cfg.DryRun})
 		outcome = arTryFailed
-	})
+		return outcome
+	}
+	arLimitDetailPut(activityID, detail)
+	if bad, why := arPeopleLimitMismatch(cfg.peopleLimits(), detail); bad {
+		logIt(AutoReserveLogEntry{Level: "skip", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: "不符合监控范围的人员限制，不预约：" + why, DryRun: cfg.DryRun})
+		outcome = arTryClosed
+		return outcome
+	}
+	mode := arRegisterModeOf(detail)
+	early := false
+	if !mode.CanSubmit && opt.AllowEarlySubmit && mode.Reason == "未到报名时间" {
+		// 提前窗口：本地时间还没到报名开始，但本机时钟可能比服务器慢，直接提交由服务器判断
+		early = true
+		mode.CanSubmit = true
+	}
+	if !mode.CanSubmit {
+		permanent := arPermanentSkip(mode.Reason)
+		msg := "不可预约：" + mode.Reason
+		if permanent {
+			msg += "（以后不再尝试）"
+		} else {
+			msg += "（暂时不可约，下一轮再看）"
+		}
+		logIt(AutoReserveLogEntry{Level: "skip", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: msg, DryRun: cfg.DryRun})
+		if permanent {
+			jobMarkDone(jobID, activityID, "closed")
+		}
+		if mode.Reason == "未到报名时间" {
+			outcome = arTryNotYet
+		} else {
+			outcome = arTryClosed
+		}
+		return outcome
+	}
+	files := arActivityAttachments(detail)
+	needSign := false
+	for _, f := range files {
+		if arAttachmentSignType(f) == 1 {
+			needSign = true
+			break
+		}
+	}
+	viewHasSig := false
+	if v, _, err := getAutoReserveJob(jobID); err == nil && v != nil {
+		viewHasSig = v.HasSignature
+	}
+	miss := arMissingConfigForJob(cfg, needSign, viewHasSig)
+	if strings.TrimSpace(cfg.ContactPhone) == "" {
+		miss = append(miss, "联系电话")
+	}
+	if strings.TrimSpace(cfg.Address) == "" {
+		miss = append(miss, "家庭详细住址")
+	}
+	if len(miss) > 0 {
+		logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: "缺配置：" + strings.Join(miss, "、"), DryRun: cfg.DryRun})
+		outcome = arTryStop
+		return outcome
+	}
+	babyIDs := []any{}
+	if arNeedsBaby(detail) {
+		if ids, ok := arPreparedBabyGet(jobID, activityID); opt.Fast && ok {
+			babyIDs = ids
+		} else {
+			babies, err := arFetchBabiesAs(arAnyStr(detail["id"]), arAnyStr(detail["suitableAge"]), account)
+			if err != nil {
+				logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: "宝宝列表失败：" + err.Error(), DryRun: cfg.DryRun})
+				outcome = arTryFailed
+				return outcome
+			}
+			id, reason := arFirstSelectableBabyID(babies)
+			if id == nil {
+				logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: reason, DryRun: cfg.DryRun})
+				outcome = arTryFailed
+				return outcome
+			}
+			babyIDs = []any{id}
+			if opt.Fast {
+				arPreparedBabyPut(jobID, activityID, babyIDs)
+			}
+		}
+	}
+	sigURL := ""
+	var ocrResult any
+	if needSign {
+		u, ocr, cached := "", any(nil), false
+		if opt.Fast && !cfg.DryRun {
+			u, ocr, cached = arPreparedSigGet(jobID, cfg.ContactName)
+		}
+		var err error
+		if !cached {
+			u, ocr, err = arUploadAndOCRSignatureForJob(jobID, account, cfg.ContactName, cfg.DryRun)
+		}
+		if err == nil && opt.Fast && !cfg.DryRun && !cached {
+			arPreparedSigPut(jobID, cfg.ContactName, u, ocr)
+		}
+		if err != nil {
+			logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: "签字失败：" + err.Error(), DryRun: cfg.DryRun})
+			outcome = arTryFailed
+			return outcome
+		}
+		sigURL = u
+		ocrResult = ocr
+	}
+	atts, err := arBuildAttachmentList(files, sigURL, ocrResult)
+	if err != nil {
+		logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Message: err.Error(), DryRun: cfg.DryRun})
+		outcome = arTryFailed
+		return outcome
+	}
+	payload := map[string]any{
+		"activityId": detail["id"], "babyIdList": babyIDs,
+		"contactName": cfg.ContactName, "contactPhone": cfg.ContactPhone,
+		"parentIdentityList": cfg.ParentIdentityList, "district": cfg.District,
+		"provId": cfg.ProvID, "cityId": cfg.CityID, "areaId": cfg.AreaID, "streetId": cfg.StreetID,
+		"address": cfg.Address, "waitingFlag": mode.Waiting, "attachmentList": atts,
+	}
+	summary := arPayloadSummary(payload)
+	if cfg.DryRun {
+		appendJobLog(jobID, AutoReserveLogEntry{
+			Level: "success", ActivityID: activityID, ActivityName: activityName,
+			OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, DryRun: true,
+			Message: "演练成功：已组装报名请求，未真实提交（dryRun）", PayloadSummary: summary,
+		})
+		jobMarkDrySeen(jobID, activityID)
+		outcome = arTrySubmitted
+		return outcome
+	}
+	it, rec, err := findTemplateByPath("activity/register")
+	if err != nil {
+		appendJobLog(jobID, AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, Message: err.Error(), DryRun: false})
+		outcome = arTryFailed
+		return outcome
+	}
+	_ = it
+	bodyBytes, _ := json.Marshal(payload)
+	body := string(bodyBytes)
+	status, text, sendErr := arProxySavedAs(rec, "POST", rec.URL, &body, 20*time.Second, account)
+	if sendErr != nil {
+		logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: "报名请求失败：" + sendErr.Error(), PayloadSummary: summary})
+		recordFail("请求失败")
+		outcome = arTryFailed
+		return outcome
+	}
+	var parsed map[string]any
+	_ = json.Unmarshal([]byte(text), &parsed)
+	code := arAnyStr(arMap(parsed["status"])["code"])
+	desc := arAnyStr(arMap(parsed["status"])["desc"])
+	if status >= 200 && status < 300 && (code == "200" || code == "") {
+		appendJobLog(jobID, AutoReserveLogEntry{Level: "success", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: "报名成功：" + desc, PayloadSummary: summary})
+		jobMarkDone(jobID, activityID, "registered")
+		arBreakerRecordSuccess(jobID, activityID)
+		outcome = arTrySubmitted
+		if early {
+			outcome = arTryEarlySubmitted
+		}
+		return outcome
+	}
+	failMsg := fmt.Sprintf("报名失败 HTTP %d code=%s desc=%s", status, code, desc)
+	if early {
+		logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: "提前窗口提交未成功：" + failMsg, PayloadSummary: summary})
+		outcome = arTryEarlyRejected
+		return outcome
+	}
+	logIt(AutoReserveLogEntry{Level: "fail", ActivityID: activityID, ActivityName: activityName, OrgID: orgID, OrgName: orgName, Waiting: mode.Waiting, Message: failMsg, PayloadSummary: summary})
+	if arRegisterNotStartedDesc(desc) {
+		outcome = arTryNotYet
+		return outcome
+	}
+	recordFail(failMsg)
+	outcome = arTryFailed
 	return outcome
 }
 
-func arUploadAndOCRSignatureForJob(jobID uint, contactName string, dryRun bool) (string, any, error) {
+func arUploadAndOCRSignatureForJob(jobID uint, account, contactName string, dryRun bool) (string, any, error) {
 	if dryRun {
 		return "https://dry-run.local/auto-reserve-signature.png", "", nil
 	}
@@ -254,11 +252,11 @@ func arUploadAndOCRSignatureForJob(jobID uint, contactName string, dryRun bool) 
 		return "", nil, fmt.Errorf("任务没有签字图片")
 	}
 	pngDataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(row.SignatureImage)
-	sigURL, err := arDoSignatureUpload(pngDataURL)
+	sigURL, err := arDoSignatureUploadAs(pngDataURL, account)
 	if err != nil {
 		return "", nil, err
 	}
-	same, ocrResult, err := arDoSignatureOCR(contactName, sigURL)
+	same, ocrResult, err := arDoSignatureOCRAs(contactName, sigURL, account)
 	if err != nil {
 		return "", nil, err
 	}
